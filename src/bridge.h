@@ -30,6 +30,20 @@
 #define DEFAULT_SERIAL_BAUD         115200
 #define BRIDGE_RPC_BUFFER_SIZE      DEFAULT_RPC_BUFFER_SIZE
 
+#ifndef BRIDGE_AUTO_RESYNC
+#define BRIDGE_AUTO_RESYNC 1
+#endif
+
+#ifndef BRIDGE_TIMEOUT_SUPPORT
+#define BRIDGE_TIMEOUT_SUPPORT BRIDGE_AUTO_RESYNC
+#endif
+
+#if BRIDGE_TIMEOUT_SUPPORT && !BRIDGE_AUTO_RESYNC
+#error "BRIDGE_TIMEOUT_SUPPORT requires BRIDGE_AUTO_RESYNC (a desynced stream would time out every call)."
+#endif
+
+#define RPCLITE_TIMEOUT_SUPPORT BRIDGE_TIMEOUT_SUPPORT  // activate timeout support on RPClite
+
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <Arduino_RPClite.h>
@@ -58,6 +72,8 @@ public:
         setError(GENERIC_ERR, "This call is not yet executed");
     }
 
+    RpcCall(const RpcCall&) = delete;   // prevents BAD copy eg: auto c = Bridge.call("m", p).timeout(5);
+
     bool isError() {
         k_mutex_lock(&call_mutex, K_FOREVER);
         const bool out = error.code > NO_ERR;
@@ -79,37 +95,73 @@ public:
         return out;
     }
 
+    RpcCall& timeout(uint32_t ms) {
+#if BRIDGE_TIMEOUT_SUPPORT
+        timeout_ms = ms;
+#else
+        (void)ms;
+#endif
+        return *this;
+    }
+
     template<typename RType> bool result(RType& result) {
 
-        if (!atomic_cas(&_executed, 0, 1)){
-            // this thread lost the race
+        if (!atomic_cas(&_executed, 0, 1)) {
             setError(GENERIC_ERR, "This call is no longer available");
             return false;
         }
 
+        // the deadline covers registration, send and wait
+        const unsigned long start = millis();
+        auto expired = [&]() { return timeout_ms && (millis() - start >= timeout_ms); };
+
+        while (k_mutex_lock(read_mutex, K_MSEC(10)) != 0) {
+            if (expired()) { setError(TIMEOUT_ERR, "RPC call timed out"); return false; }
+            k_yield();
+        }
+        const uint32_t id = client->alloc_id();
+        const bool registered = client->set_pending_id(id);
+        k_mutex_unlock(read_mutex);
+
+        if (!registered) {
+            setError(GENERIC_ERR, "Too many pending calls");
+            return false;
+        }
+        msg_id_wait = id;
+
+        bool sent = false, timed_out = false;
         while (true) {
+            if (expired()) { timed_out = true; break; }
             if (k_mutex_lock(write_mutex, K_MSEC(10)) == 0) {
-                std::apply([this](const auto&... elems) {
-                    client->send_rpc(method, msg_id_wait, elems...);
+                sent = std::apply([&](const auto&... elems) {
+                    return client->send_rpc_with_id(method, id, elems...);
                 }, callback_params);
                 k_mutex_unlock(write_mutex);
                 break;
-            } else {
-                k_yield();
             }
+            k_yield();
+        }
+        if (!sent) {
+            cancelPending(id);
+            if (timed_out) setError(TIMEOUT_ERR, "RPC call timed out");
+            else           setError(GENERIC_ERR, "Failed to send RPC call");
+            return false;
         }
 
-        while(true) {
-            if (k_mutex_lock(read_mutex, K_MSEC(10)) == 0 ) {
+        while (true) {
+            if (k_mutex_lock(read_mutex, K_MSEC(10)) == 0) {
                 RpcError temp_err;
-                if (client->get_response(msg_id_wait, result, temp_err)) {
+                if (client->get_response(id, result, temp_err)) {
                     k_mutex_unlock(read_mutex);
-                    // if (error.code == PARSING_ERR) {
-                    //     k_mutex_lock(write_mutex, K_FOREVER);
-                    //     client->notify(BRIDGE_ERROR, error.traceback);
-                    //     k_mutex_unlock(write_mutex);
-                    // }
                     setError(temp_err.code, temp_err.traceback);
+                    break;
+                }
+                if (expired()) {
+                    // Same read-mutex hold as the get_response above: nothing for `id`
+                    // can be queued, so cancelling cannot leave a stale response behind.
+                    client->cancel(id);
+                    k_mutex_unlock(read_mutex);
+                    setError(TIMEOUT_ERR, "RPC call timed out");
                     break;
                 }
                 k_mutex_unlock(read_mutex);
@@ -136,6 +188,13 @@ public:
     }
 
 private:
+
+    void cancelPending(uint32_t id) {
+        while (k_mutex_lock(read_mutex, K_MSEC(10)) != 0) k_yield();
+        client->cancel(id);
+        k_mutex_unlock(read_mutex);
+    }
+
     uint32_t msg_id_wait{};
     atomic_t _executed = ATOMIC_INIT(0);;
 
@@ -144,6 +203,7 @@ private:
     struct k_mutex* read_mutex;
     struct k_mutex* write_mutex;
     struct k_mutex call_mutex{};
+    uint32_t timeout_ms;
     std::tuple<Args...> callback_params;
 };
 
