@@ -1,0 +1,4 @@
+name: Bridge Timeout Test
+description: End-to-end test of RpcCall timeouts (MCU -> Linux) on UNO Q
+ports: []
+icon:
