@@ -149,26 +149,29 @@ public:
         }
 
         while (true) {
-            if (k_mutex_lock(read_mutex, K_MSEC(10)) == 0) {
-                RpcError temp_err;
-                if (client->get_response(id, result, temp_err)) {
-                    k_mutex_unlock(read_mutex);
-                    setError(temp_err.code, temp_err.traceback);
-                    break;
-                }
-                if (expired()) {
-                    // Same read-mutex hold as the get_response above: nothing for `id`
-                    // can be queued, so cancelling cannot leave a stale response behind.
-                    client->cancel(id);
-                    k_mutex_unlock(read_mutex);
-                    setError(TIMEOUT_ERR, "RPC call timed out");
-                    break;
-                }
-                k_mutex_unlock(read_mutex);
-                k_msleep(1);
-            } else {
+            if (k_mutex_lock(read_mutex, expired() ? K_FOREVER : K_MSEC(10)) != 0) {
                 k_yield();
+                continue;
             }
+
+            // strict: the deadline is decided under the lock, before any poll
+            if (expired()) {
+                client->cancel(id);
+                k_mutex_unlock(read_mutex);
+                setError(TIMEOUT_ERR, "RPC call timed out");
+                break;
+            }
+
+            RpcError temp_err;
+            const bool done = client->get_response(id, result, temp_err);
+            k_mutex_unlock(read_mutex);
+
+            if (done) {
+                setError(temp_err.code, temp_err.traceback);
+                break;
+            }
+
+            k_msleep(1);
         }
 
         return !isError();
