@@ -15,6 +15,7 @@
 #define ARDUINO_ROUTER_SERIAL Serial1
 #endif
 
+#include "bridgeWrapper.h"
 BridgeClass Bridge(ARDUINO_ROUTER_SERIAL);
 BridgeMonitor<> Monitor(Bridge);
 
@@ -31,4 +32,9 @@ static void safeUpdate(){
 void __attribute__((weak)) __loopHook(void){
     k_yield();
     safeUpdate();
+    BridgeWrapper::loop();
+}
+
+void __attribute__((weak)) __setupHook(void){
+    BridgeWrapper::setup();
 }

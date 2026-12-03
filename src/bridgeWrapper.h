@@ -11,7 +11,7 @@
 #pragma once
 #include <functional>
 
-constexpr int max_brick = 10;
+constexpr int MAX_BRICK = 10;
 class BrickBase {
   public:
     virtual void setup() = 0;
@@ -22,25 +22,22 @@ class BridgeWrapper {
   public:
     static void registerCallbacks(std::function<void()> _setup, std::function<void()> _loop) {
       if (_setup != nullptr) {
-          for (int i = 0; i < max_brick; i++) {
-          if (setups[i] == nullptr) {
-            setups[i] = _setup;
-            break;
+          if (_insertedSetup < MAX_BRICK) {
+            setups[_insertedSetup] = _setup;
+            _insertedSetup++;
           }
-        }
       }
       if (_loop != nullptr) {
-        for (int i = 0; i < max_brick; i++) {
-          if (loops[i] == nullptr) {
-            loops[i] = _loop;
-            break;
+        if (_insertedLoop < MAX_BRICK) {
+            loops[_insertedLoop] = _loop;
+            _insertedLoop++;
           }
-        }
       }
     }
 
     static void setup() {
-      for (int i = 0; i < max_brick; i++) {
+      Bridge.begin();
+      for (int i = 0; i < _insertedSetup; i++) {
         if (setups[i] != nullptr) {
           setups[i]();
         }
@@ -48,7 +45,7 @@ class BridgeWrapper {
     }
 
     static void loop() {
-      for (int i = 0; i < max_brick; i++) {
+      for (int i = 0; i < _insertedLoop; i++) {
         if (loops[i] != nullptr) {
           loops[i]();
         }
@@ -57,7 +54,9 @@ class BridgeWrapper {
     BridgeWrapper() {
     }
   private:
-    static inline std::function<void()> setups[max_brick];
-    static inline std::function<void()> loops[max_brick];
+    static inline std::function<void()> setups[MAX_BRICK];
+    static inline uint8_t _insertedSetup = 0;
+    static inline std::function<void()> loops[MAX_BRICK];
+    static inline uint8_t _insertedLoop = 0;
 };
 
