@@ -63,12 +63,49 @@ void loop() {
         Monitor.println("Error calling method: send_greeting");
     };
 
-    // Please use notify when no reult (None, null, void, nil etc.) is expected from the opposite side
+    // Please use notify when no result (None, null, void, nil etc.) is expected from the opposite side
     // the following is executed immediately
     Bridge.notify("signal", 200);
 }
 ```
 
+### Callback Error management
+Starting from RPClite 0.4.0 the Bridge callbacks can handle error responses. The following example shows how to handle errors in a callback. Note that the other end will receive the unwrapped type in case of success.
+
+```cpp
+#define MY_ERR_CODE 0xAA
+
+RpcResponseWrapper<float> divide(float a, float b) {
+    RpcResponseWrapper<float> response;
+    if (b == 0){
+        return response.throw_err(MY_ERR_CODE, "Cannot divide by zero");
+    }
+    response.output = a / b;
+    return response;    // The other end will receive a float
+}
+
+void setup() {
+    Bridge.begin();
+    Monitor.begin(115200);
+    Bridge.provide("divide", divide);
+}
+
+void loop() {delay(1);}
+```
+
+### Timeouts
+Bridge call timeout is supported. Users can set an outgoing RPC call timeout in milliseconds.
+```cpp
+// either
+Result res;
+bool ok = Bridge.call("method", param).timeout(1000).result(res);
+
+// or
+auto call_obj = Bridge.call("method", param);
+call_obj.timeout(1000);
+call_obj.result(res);
+```
+
 **⚠️ Warning**
 
-> Calling `Bridge.call` from within an RPC callback may cause an MCU–CPU IPC deadlock.
+> Calling `Bridge.call` from within an RPC callback may cause an MCU–MPU IPC deadlock.
