@@ -31,6 +31,9 @@ bool BridgeClass::begin(unsigned long baud) {
     transport = new SerialTransport(*serial_ptr);
 
     client = new RPCClient(*transport);
+#if !BRIDGE_AUTO_RESYNC
+    client->get_decoder()->enableResync(false);
+#endif
     server = new RPCServer(*transport);
 
     upd_stack_area = k_thread_stack_alloc(UPDATE_THREAD_STACK_SIZE, 0);
